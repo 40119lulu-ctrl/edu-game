@@ -1,7 +1,7 @@
 <!-- 提示教練自動產生的目錄 -->
 # 程式設計與實習（一）：期末專案　教育電玩
 
-網站（可直接執行）：[index.html](index.html)
+網站（可直接執行）：[https://40119lulu-ctrl.github.io/edu-game/](https://40119lulu-ctrl.github.io/edu-game/)
 
 ## 作業筆記（依上課日期）
 
