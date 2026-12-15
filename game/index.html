@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>數學闖關</title>
+<style>
+  /* 全螢幕畫布，禁止手機捲動與選字 */
+  html, body { margin:0; overflow:hidden; background:#1a1a2e; color:#fff; font-family:sans-serif; touch-action:none; user-select:none; -webkit-user-select:none; }
+  canvas { display:block; }
+</style>
+<!-- p5.js 函式庫（需要網路）；載入失敗時顯示提示 -->
+<script src="https://cdnjs.cloudflare.com/ajax/libs/p5.js/1.9.4/p5.min.js"
+  onerror="document.addEventListener('DOMContentLoaded',()=>document.body.textContent='p5.js 載入失敗，請檢查網路後重新整理。')"></script>
+</head>
+<body>
+<script>
+// ===== 題庫：題目、四個選項、正確答案的編號（0 開始） =====
+const QUESTIONS = [
+  { q: '7 + 8 = ？',  options: ['13', '14', '15', '16'], answer: 2 },
+  { q: '9 × 6 = ？',  options: ['54', '45', '56', '63'], answer: 0 },
+  { q: '36 ÷ 4 = ？', options: ['7', '9', '8', '6'],     answer: 1 }
+];
+
+let current = 0;      // 目前第幾題
+let score = 0;        // 答對題數
+let picked = null;    // 這一題選的答案
+let wait = 0;         // 回饋畫面剩餘幀數
+let player;           // 主角位置（以畫面比例表示）
+let pointer = null;   // 手指或滑鼠按住的位置
+let sent = false;     // 過關訊息是否已送出
+let audio = null;     // 音效裝置
+
+function setup() {
+  createCanvas(windowWidth, windowHeight);
+  textAlign(CENTER, CENTER);
+  player = { x: 0.15, y: 0.6 };
+}
+
+function windowResized() { resizeCanvas(windowWidth, windowHeight); }
+
+// ===== 音效：答對上升音、答錯低沉音 =====
+function beep(freqs, type) {
+  audio = audio || new (window.AudioContext || window.webkitAudioContext)();
+  audio.resume();
+  freqs.forEach((f, i) => {
+    const osc = audio.createOscillator(), vol = audio.createGain();
+    const t = audio.currentTime + i * 0.12;
+    osc.type = type;
+    osc.frequency.value = f;
+    vol.gain.setValueAtTime(0.15, t);
+    vol.gain.exponentialRampToValueAtTime(0.001, t + 0.2);
+    osc.connect(vol).connect(audio.destination);
+    osc.start(t);
+    osc.stop(t + 0.2);
+  });
+}
+
+// ===== 版面：四個選項排成 2×2 =====
+function optionRect(i) {
+  const w = min(width * 0.42, 260), h = 72, gap = 14;
+  return { x: width / 2 + (i % 2 ? gap / 2 : -w - gap / 2), y: height * 0.45 + floor(i / 2) * (h + gap), w, h };
+}
+
+// 選擇答案
+function choose(i) {
+  if (current >= QUESTIONS.length || picked !== null) return;
+  picked = i;
+  wait = 90;
+  if (i === QUESTIONS[current].answer) { score++; beep([523, 659, 784], 'sine'); }
+  else beep([200, 140], 'sawtooth');
+}
+
+// ===== 每一幀畫面 =====
+function draw() {
+  background('#1a1a2e');
+  noStroke();
+  if (current < QUESTIONS.length) drawQuiz();
+  else drawExit();
+}
+
+function drawQuiz() {
+  const item = QUESTIONS[current];
+  const right = picked === item.answer;
+  // 答錯時畫面晃動
+  if (picked !== null && !right) translate(sin(frameCount * 1.5) * 6, 0);
+
+  fill('#ffd84d'); textSize(20);
+  text(`第 ${current + 1} / ${QUESTIONS.length} 題　得分 ${score}`, width / 2, height * 0.1);
+  fill(255); textSize(min(width * 0.12, 64));
+  text(item.q, width / 2, height * 0.26);
+
+  item.options.forEach((label, i) => {
+    const r = optionRect(i);
+    let color = '#4a2a80';
+    if (picked !== null && i === item.answer) color = '#2e9e55';  // 正確答案亮綠色
+    else if (picked === i) color = '#c0392b';                     // 選錯亮紅色
+    fill(color);
+    rect(r.x, r.y, r.w, r.h, 14);
+    fill(255); textSize(28);
+    text(`${i + 1}.  ${label}`, r.x + r.w / 2, r.y + r.h / 2);
+  });
+
+  if (picked === null) return;
+  fill(right ? '#7dffb3' : '#ff8a8a'); textSize(30);
+  text(right ? '答對了！' : `答錯了，答案是 ${item.options[item.answer]}`, width / 2, height * 0.37);
+  // 回饋結束後換下一題
+  if (--wait <= 0) { current++; picked = null; }
+}
+
+// ===== 答完題目：走到出口 =====
+function drawExit() {
+  // 出口門
+  const door = { x: width * 0.85, y: height * 0.6 };
+  fill('#ffb347'); rect(door.x - 35, door.y - 60, 70, 120, 8);
+  fill(255); textSize(20);
+  text('出口', door.x, door.y - 80);
+  text(`答對 ${score} 題！走到出口離開`, width / 2, height * 0.15);
+  textSize(15);
+  text('方向鍵／WASD，或按住畫面讓角色走過去', width / 2, height * 0.22);
+
+  if (!sent) movePlayer();
+
+  // 主角（紅帽子）
+  const px = player.x * width, py = player.y * height;
+  fill('#2f6fdb'); rect(px - 16, py, 32, 36, 6);
+  fill('#ffd2a8'); circle(px, py - 14, 34);
+  fill('#e32222'); arc(px, py - 22, 36, 30, PI, TWO_PI);
+
+  // 碰到出口：送出過關訊息（只送一次）
+  if (!sent && dist(px, py, door.x, door.y) < 45) {
+    sent = true;
+    beep([523, 659, 784, 1047], 'triangle');
+    window.parent.postMessage({ type: 'game-cleared', score }, '*');
+  }
+  if (sent) { fill('#7dffb3'); textSize(32); text('闖關完成！', width / 2, height * 0.4); }
+}
+
+// 鍵盤或按住畫面移動主角
+function movePlayer() {
+  let dx = (keyIsDown(RIGHT_ARROW) || keyIsDown(68)) - (keyIsDown(LEFT_ARROW) || keyIsDown(65));
+  let dy = (keyIsDown(DOWN_ARROW) || keyIsDown(83)) - (keyIsDown(UP_ARROW) || keyIsDown(87));
+  if (pointer) {
+    const tx = pointer.x - player.x * width, ty = pointer.y - player.y * height;
+    if (Math.hypot(tx, ty) > 6) { dx = tx / Math.hypot(tx, ty); dy = ty / Math.hypot(tx, ty); }
+  }
+  player.x = constrain(player.x + dx * 5 / width, 0.05, 0.95);
+  player.y = constrain(player.y + dy * 5 / height, 0.3, 0.9);
+}
+
+// ===== 輸入：數字鍵 1～4、滑鼠與觸控 =====
+function keyPressed() {
+  if (key >= '1' && key <= '4') choose(Number(key) - 1);
+}
+addEventListener('pointerdown', e => {
+  pointer = { x: e.clientX, y: e.clientY };
+  if (current >= QUESTIONS.length) return;
+  for (let i = 0; i < 4; i++) {
+    const r = optionRect(i);
+    if (e.clientX > r.x && e.clientX < r.x + r.w && e.clientY > r.y && e.clientY < r.y + r.h) choose(i);
+  }
+});
+addEventListener('pointermove', e => { if (pointer) pointer = { x: e.clientX, y: e.clientY }; });
+addEventListener('pointerup', () => pointer = null);
+addEventListener('pointercancel', () => pointer = null);
+</script>
+</body>
+</html>

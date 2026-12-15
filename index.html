@@ -1,0 +1,373 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>電玩小鎮</title>
+<style>
+  /* 全螢幕版面，禁止捲動與長按選字 */
+  html, body { margin:0; height:100%; overflow:hidden; font-family:system-ui,"Microsoft JhengHei",sans-serif; user-select:none; -webkit-user-select:none; }
+  canvas { display:block; }
+  /* 提示文字（下方中央）與過關橫幅（上方中央） */
+  #hint, #banner { position:fixed; left:50%; transform:translateX(-50%); white-space:nowrap; border-radius:12px; z-index:2; }
+  #hint { bottom:24px; padding:10px 18px; background:#2b1055dd; color:#fff; font-size:18px; }
+  #banner { top:calc(24px + env(safe-area-inset-top)); padding:14px 26px; background:#ffd84d; color:#2b1055; font-size:24px; font-weight:bold; border:4px solid #2b1055; }
+  #hint:empty, #banner:empty { display:none; }
+  /* 進出電玩店的黑幕 */
+  #fade { position:fixed; inset:0; background:#000; opacity:0; transition:opacity .5s; pointer-events:none; z-index:3; }
+  /* 蓋在 3D 畫面上的全螢幕遊戲 */
+  iframe { position:fixed; inset:0; width:100%; height:100%; border:0; background:#000; z-index:10; }
+  /* 觸控按鈕：電腦版隱藏 */
+  .touch { display:none; position:fixed; bottom:calc(16px + env(safe-area-inset-bottom)); z-index:2; }
+  .touch button { width:58px; height:58px; font-size:24px; border:0; border-radius:14px; background:#ffffffcc; color:#2b1055; touch-action:none; }
+  #pad { left:16px; grid-template-columns:repeat(3,58px); gap:6px; }
+  #btnE { right:20px; }
+  #btnE button { width:76px; height:76px; border-radius:50%; background:#ff4fa3; color:#fff; font-weight:bold; }
+  /* 手機或窄螢幕：顯示按鈕，提示文字移到上方 */
+  @media (pointer:coarse), (max-width:700px) {
+    .touch { display:block; }
+    #pad { display:grid; }
+    #hint { top:calc(16px + env(safe-area-inset-top)); bottom:auto; font-size:16px; }
+  }
+</style>
+<!-- 讓程式中的 "three" 指向本機檔案 -->
+<script type="importmap">{ "imports": { "three": "./lib/three.module.js" } }</script>
+</head>
+<body>
+<div id="hint"></div>
+<div id="banner"></div>
+<div id="fade"></div>
+<div id="pad" class="touch">
+  <span></span><button data-key="ArrowUp">↑</button><span></span>
+  <button data-key="ArrowLeft">←</button><button data-key="ArrowDown">↓</button><button data-key="ArrowRight">→</button>
+</div>
+<div id="btnE" class="touch"><button>E</button></div>
+
+<script>
+// 啟動檢查：3D 程式沒有跑起來時，把原因顯示在畫面上（取代全白畫面）
+let lastError = '';
+addEventListener('error', e => { if (e.message) lastError = e.message; });
+addEventListener('load', async () => {
+  if (window.townReady) return;
+  let msg = '';
+  if (location.protocol === 'file:') {
+    msg = '不能直接雙擊開啟 index.html。\n請用 VS Code 的 Live Server、在專案資料夾執行 python -m http.server，或放上 GitHub Pages。';
+  } else {
+    // 依序確認 three.js 的檔案是否存在
+    const res = await fetch('lib/three.module.js');
+    if (!res.ok) msg = '找不到 lib/three.module.js（注意資料夾位置與大小寫）。';
+    else if ((await res.text()).includes('./three.core.js') && !(await fetch('lib/three.core.js')).ok)
+      msg = '缺少 lib/three.core.js。\n請從同一版 three.js 的 build 資料夾複製到 lib/。';
+    else msg = '3D 程式發生錯誤：' + (lastError || '請按 F12 查看 Console 的紅字。');
+  }
+  const box = document.createElement('div');
+  box.style.cssText = 'position:fixed;inset:0;padding:24px;background:#2b1055;color:#fff;font-size:20px;line-height:1.8;white-space:pre-wrap;z-index:20';
+  box.textContent = msg;
+  document.body.appendChild(box);
+});
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+
+// ===== 場景、相機、渲染器、燈光 =====
+const scene = new THREE.Scene();
+scene.background = new THREE.Color('#9fd8ff');
+const camera = new THREE.PerspectiveCamera(55, 1, 0.1, 200);
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+document.body.appendChild(renderer.domElement);
+scene.add(new THREE.HemisphereLight(0xffffff, 0x557744, 1.8));
+const sun = new THREE.DirectionalLight(0xffffff, 1.5);
+sun.position.set(8, 15, 10);
+scene.add(sun);
+
+// 視窗大小改變時更新畫面（直式手機加大視角）
+function resize() {
+  camera.aspect = innerWidth / innerHeight;
+  camera.fov = camera.aspect < 1 ? 70 : 55;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+}
+addEventListener('resize', resize);
+resize();
+
+// ===== 共用建模工具：建立一個網格並放到指定位置 =====
+function mesh(geo, color, x, y, z, parent = scene) {
+  const m = new THREE.Mesh(geo, new THREE.MeshLambertMaterial({ color }));
+  m.position.set(x, y, z);
+  parent.add(m);
+  return m;
+}
+const box = (w, h, d) => new THREE.BoxGeometry(w, h, d);
+const cyl = (r, h) => new THREE.CylinderGeometry(r, r, h, 16);
+
+// ===== 40×40 草地與道路 =====
+mesh(box(40, 0.2, 40), '#6fbf4a', 0, -0.1, 0);
+mesh(box(40, 0.04, 3), '#77757d', 0, 0.02, -6);  // 電玩店前的橫向道路
+mesh(box(40, 0.04, 3), '#77757d', 0, 0.02, 9);   // 南側橫向道路
+mesh(box(3, 0.05, 26), '#77757d', 0, 0.02, 7);   // 中央直向道路
+
+// ===== 房子：方塊屋身＋四角錐屋頂，並記錄碰撞範圍 =====
+const blocks = [];
+function house(x, z, w, h, d, wall, roof) {
+  mesh(box(w, h, d), wall, x, h / 2, z);
+  // 四角錐先轉 45 度，再縮放成屋子的大小
+  const geo = new THREE.ConeGeometry(Math.SQRT1_2, 1, 4);
+  geo.rotateY(Math.PI / 4);
+  geo.scale(w + 0.6, 2, d + 0.6);
+  mesh(geo, roof, x, h + 1, z);
+  blocks.push({ x, z, hw: w / 2, hd: d / 2, top: h + 2 });
+}
+[[-12,-12,'#f4a261','#9b2226'], [12,-12,'#90caf9','#1d3557'],
+ [-13,1.5,'#f9c74f','#bc4749'], [-6,1.5,'#f7a8b8','#6d597a'],
+ [7,1.5,'#b5e48c','#386641'], [13,1.5,'#ffffff','#e76f51'],
+ [-10,15,'#cdb4db','#5e548e'], [10,15,'#80ced7','#007090']
+].forEach(([x, z, wall, roof]) => house(x, z, 4, 3, 4, wall, roof));
+
+// ===== 樹：顏色一致（樹幹＋圓錐樹葉） =====
+[[-18,-17],[-7,-17],[7,-17],[18,-17],[-18,-3],[18,-3],[-3,4],[3,5],[-17,6],[17,6],[-4,15],[4,17],[-17,17],[17,17]]
+.forEach(([x, z]) => {
+  mesh(cyl(0.25, 1.2), '#7a4a25', x, 0.6, z);
+  mesh(new THREE.ConeGeometry(1.1, 2.4, 10), '#2d7d3a', x, 2.3, z);
+  blocks.push({ x, z, hw: 0.25, hd: 0.25, top: 3.5 });
+});
+
+// ===== 電玩店：深紫色大房子 =====
+const FRONT = -9; // 店面牆的 z 座標
+house(0, -12, 8, 5, 6, '#4b1d78', '#2b1055');
+// 黑色門洞
+mesh(new THREE.PlaneGeometry(2, 3), '#000000', 0, 1.5, FRONT + 0.02);
+// 門：以左側門邊為旋轉軸
+const door = new THREE.Group();
+door.position.set(-1, 0, FRONT + 0.1);
+scene.add(door);
+mesh(box(2, 3, 0.12), '#ffb347', 1, 1.5, 0, door);
+mesh(new THREE.SphereGeometry(0.11, 12, 8), '#fff3b0', 1.7, 1.4, 0.12, door);
+
+// 招牌：用 Canvas 畫霓虹粉紅字，再做成貼圖
+const cv = document.createElement('canvas');
+cv.width = 1024; cv.height = 256;
+const g = cv.getContext('2d');
+g.fillStyle = '#14082b';
+g.fillRect(0, 0, 1024, 256);
+g.font = 'bold 130px system-ui, "Microsoft JhengHei", sans-serif';
+g.textAlign = 'center'; g.textBaseline = 'middle';
+g.shadowColor = '#ff2d95'; g.shadowBlur = 35;
+g.fillStyle = '#ff5cad';
+g.fillText('GAME 電玩店', 512, 132, 960);
+g.fillText('GAME 電玩店', 512, 132, 960); // 畫兩次讓光暈更亮
+const tex = new THREE.CanvasTexture(cv);
+tex.colorSpace = THREE.SRGBColorSpace;
+const sign = new THREE.Mesh(new THREE.PlaneGeometry(7, 1.75), new THREE.MeshBasicMaterial({ map: tex }));
+sign.position.set(0, 6, FRONT + 0.45);
+scene.add(sign);
+
+// ===== 主角：方塊身體、球形頭、圓柱手腳、紅帽子 =====
+const hero = new THREE.Group();
+scene.add(hero);
+mesh(box(0.7, 0.8, 0.4), '#2f6fdb', 0, 1.2, 0, hero);
+mesh(new THREE.SphereGeometry(0.36, 20, 14), '#ffd2a8', 0, 1.95, 0, hero);
+mesh(new THREE.SphereGeometry(0.38, 20, 8, 0, Math.PI * 2, 0, Math.PI / 2), '#e32222', 0, 2.08, 0, hero);
+mesh(box(0.45, 0.06, 0.3), '#e32222', 0, 2.1, 0.44, hero); // 帽沿朝前
+[-0.13, 0.13].forEach(x => mesh(new THREE.SphereGeometry(0.045, 8, 6), '#222222', x, 1.95, 0.35, hero));
+// 手腳：旋轉軸放在肩膀與臀部
+function limb(x, y, r, len, color) {
+  const pivot = new THREE.Group();
+  pivot.position.set(x, y, 0);
+  hero.add(pivot);
+  mesh(cyl(r, len), color, 0, -len / 2, 0, pivot);
+  return pivot;
+}
+const armL = limb(-0.47, 1.55, 0.11, 0.75, '#ffd2a8');
+const armR = limb(0.47, 1.55, 0.11, 0.75, '#ffd2a8');
+const legL = limb(-0.2, 0.82, 0.14, 0.82, '#333a55');
+const legR = limb(0.2, 0.82, 0.14, 0.82, '#333a55');
+
+// 起始位置與面向（heading 為繞 y 軸角度，PI 代表面向電玩店）
+hero.position.set(0, 0, 3);
+let heading = Math.PI;
+let phase = 0; // 手腳擺動的進度
+
+// 依是否走路擺動手腳
+function swing(moving, dt, speed = 10) {
+  phase = moving ? phase + dt * speed : 0;
+  const s = Math.sin(phase) * 0.7;
+  armL.rotation.x = s; armR.rotation.x = -s;
+  legL.rotation.x = -s; legR.rotation.x = s;
+}
+
+// ===== 鍵盤與觸控輸入 =====
+const keys = {};
+const alias = { w: 'ArrowUp', s: 'ArrowDown', a: 'ArrowLeft', d: 'ArrowRight' };
+const keyName = e => alias[e.key.toLowerCase()] || e.key;
+addEventListener('keydown', e => {
+  if (e.key.startsWith('Arrow')) e.preventDefault();
+  if (e.key.toLowerCase() === 'e' || e.code === 'KeyE') openDoor();
+  keys[keyName(e)] = true;
+});
+addEventListener('keyup', e => keys[keyName(e)] = false);
+const clearKeys = () => Object.keys(keys).forEach(k => keys[k] = false);
+addEventListener('blur', clearKeys);
+
+// 方向按鈕：按住移動、放開停止
+document.querySelectorAll('#pad button').forEach(b => {
+  b.addEventListener('pointerdown', () => keys[b.dataset.key] = true);
+  ['pointerup', 'pointercancel', 'pointerleave'].forEach(t =>
+    b.addEventListener(t, () => keys[b.dataset.key] = false));
+});
+document.querySelector('#btnE button').addEventListener('pointerdown', () => openDoor());
+document.querySelectorAll('.touch').forEach(el => el.addEventListener('contextmenu', e => e.preventDefault()));
+
+// ===== 遊戲流程狀態 =====
+const hint = document.getElementById('hint');
+const banner = document.getElementById('banner');
+const fade = document.getElementById('fade');
+let state = 'walk';  // walk, opening, entering, playing, exiting, jumping, closing
+let timer = 0;       // 目前狀態經過的秒數
+let frame = null;    // 遊戲 iframe
+let bannerTime = 0;  // 橫幅剩餘顯示秒數
+
+const go = next => { state = next; timer = 0; };
+const nearDoor = () => Math.hypot(hero.position.x, hero.position.z - FRONT) <= 2;
+
+// 在門口按 E 才能開門
+function openDoor() {
+  if (state !== 'walk' || !nearDoor()) return;
+  clearKeys();
+  banner.textContent = '';
+  swing(false, 0);
+  go('opening');
+}
+
+// 載入遊戲，並讓遊戲取得鍵盤焦點
+function showGame() {
+  frame = document.createElement('iframe');
+  frame.title = '電玩店遊戲';
+  frame.allow = 'autoplay';
+  frame.onload = () => { frame.focus(); frame.contentWindow.focus(); };
+  frame.src = 'game/index.html';
+  document.body.appendChild(frame);
+}
+
+// 接收遊戲過關訊息
+addEventListener('message', e => {
+  if (!frame || e.source !== frame.contentWindow || e.data?.type !== 'game-cleared') return;
+  const score = Number(e.data.score) || 0;
+  frame.remove();
+  frame = null;
+  window.focus();
+  clearKeys();
+  // 主角放在門內，面向外面
+  hero.position.set(0, 0, FRONT - 1);
+  heading = 0;
+  camera.position.copy(doorCam);
+  fade.style.opacity = 0;
+  banner.dataset.text = `闖關完成！得分 ${score} / 3`;
+  go('exiting');
+});
+
+// 自動走向目標點，抵達時回傳 true
+function walkTo(z, speed, dt) {
+  const dx = -hero.position.x, dz = z - hero.position.z;
+  const dist = Math.hypot(dx, dz), step = speed * dt;
+  if (dist <= step) { hero.position.x = 0; hero.position.z = z; return true; }
+  heading = Math.atan2(dx, dz);
+  hero.position.x += dx / dist * step;
+  hero.position.z += dz / dist * step;
+  swing(true, dt, speed * 3);
+  return false;
+}
+
+// 判斷某點是否撞到房子或樹（r 為主角半徑）
+const hit = (x, z, r = 0.45) => blocks.find(b => Math.abs(x - b.x) < b.hw + r && Math.abs(z - b.z) < b.hd + r);
+
+// ===== 相機 =====
+const doorCam = new THREE.Vector3(0, 4.5, FRONT + 11);
+const look = new THREE.Vector3(0, 2.5, 3);
+const want = new THREE.Vector3(), aim = new THREE.Vector3();
+
+function updateCamera(dt) {
+  if (state === 'walk') {
+    // 在主角後上方；後方有建築物時把相機拉近並升高
+    let d = 0;
+    while (d < 7) {
+      const x = hero.position.x - Math.sin(heading) * (d + 0.5);
+      const z = hero.position.z - Math.cos(heading) * (d + 0.5);
+      if (hit(x, z, 0.5)) break;
+      d += 0.5;
+    }
+    want.set(hero.position.x - Math.sin(heading) * d, 4.5 + (7 - d) * 0.6, hero.position.z - Math.cos(heading) * d);
+    aim.set(hero.position.x, 2.5, hero.position.z);
+  } else {
+    // 進出店門時固定從正面拍攝
+    want.copy(doorCam);
+    aim.set(0, 2.5, FRONT);
+  }
+  const k = 1 - Math.exp(-6 * dt); // 平滑移動
+  camera.position.lerp(want, k);
+  look.lerp(aim, k);
+  camera.lookAt(look);
+}
+
+// ===== 每一幀更新 =====
+function update(dt) {
+  timer += dt;
+  if (state === 'walk') {
+    // 左右轉彎、前後走路
+    heading += ((keys.ArrowLeft ? 1 : 0) - (keys.ArrowRight ? 1 : 0)) * 2.4 * dt;
+    const dir = (keys.ArrowUp ? 1 : 0) - (keys.ArrowDown ? 1 : 0);
+    const x = hero.position.x + Math.sin(heading) * dir * 4.5 * dt;
+    const z = hero.position.z + Math.cos(heading) * dir * 4.5 * dt;
+    const free = !hit(x, z) && Math.abs(x) < 19.5 && Math.abs(z) < 19.5;
+    if (dir && free) hero.position.set(x, 0, z);
+    swing(dir !== 0 && free, dt);
+    // 橫幅幾秒後消失
+    if (bannerTime > 0 && (bannerTime -= dt) <= 0) banner.textContent = '';
+  } else if (state === 'opening') {
+    door.rotation.y = -1.9 * Math.min(timer / 0.8, 1);
+    if (timer > 0.9) go('entering');
+  } else if (state === 'entering') {
+    // 先走到門前，再走進門內，然後畫面變黑
+    if (hero.position.z > FRONT + 0.8 && Math.abs(hero.position.x) > 0.05) walkTo(FRONT + 0.8, 3, dt);
+    else if (walkTo(FRONT - 1, 3, dt)) {
+      fade.style.opacity = 1;
+      swing(false, dt);
+      go('playing');
+    }
+  } else if (state === 'playing') {
+    if (!frame && timer > 0.6) showGame();
+  } else if (state === 'exiting') {
+    // 從門裡往外跑到道路上
+    if (walkTo(-6.3, 6, dt)) { swing(false, dt); banner.textContent = banner.dataset.text; go('jumping'); }
+  } else if (state === 'jumping') {
+    // 跳一下並舉起雙手
+    hero.position.y = Math.sin(Math.min(timer / 0.8, 1) * Math.PI) * 1.4;
+    armL.rotation.set(0, 0, -2.6);
+    armR.rotation.set(0, 0, 2.6);
+    if (timer > 1.6) go('closing');
+  } else if (state === 'closing') {
+    // 放下雙手、關門，轉向道路後恢復操作
+    armL.rotation.z = armR.rotation.z = 0;
+    hero.position.y = 0;
+    door.rotation.y = -1.9 * Math.max(1 - timer / 0.8, 0);
+    if (timer > 0.9) { heading = Math.PI / 2; bannerTime = 4; go('walk'); }
+  }
+  hero.rotation.y = heading;
+  hint.textContent = state !== 'walk' ? '' : nearDoor() ? '按 E 開門' : '方向鍵／WASD 走路，去電玩店看看！';
+  updateCamera(dt);
+}
+
+// ===== 啟動動畫迴圈 =====
+camera.position.set(0, 4.5, 10);
+let last = 0;
+renderer.setAnimationLoop(time => {
+  const dt = Math.min((time - last) / 1000, 0.05);
+  last = time;
+  update(dt);
+  renderer.render(scene, camera);
+});
+window.townReady = true; // 通知啟動檢查：一切正常
+</script>
+</body>
+</html>
